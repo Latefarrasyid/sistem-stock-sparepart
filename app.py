@@ -122,7 +122,9 @@ html, body, .stApp, .stApp p, .stApp label, .stApp h1, .stApp h2, .stApp h3, .st
 [data-testid="stIconMaterial"], .material-icons, [class*="material-symbols"]
 {{ font-family: 'Material Symbols Rounded', 'Material Icons' !important; }}
 .stApp {{ background:#F0F4FB; color:{INK}; }}
+:root, html, body {{ color-scheme: light !important; }}
 #MainMenu, footer {{ visibility:hidden; }}
+[data-testid="stToolbar"], [data-testid="stMainMenu"], [data-testid="stDecoration"] {{ display:none !important; }}
 header[data-testid="stHeader"] {{ background:transparent; }}
 .block-container {{ padding:1rem 1.5rem 3rem 1.5rem; max-width:1500px; }}
 .logo-img {{ width:46px; height:46px; border-radius:50%; }}
@@ -202,22 +204,42 @@ div[data-baseweb="input"], div[data-baseweb="base-input"] {{ border-radius:.5rem
 {{ background:{C_DARK} !important; border-color:{C_DARK} !important; }}
 
 @media (max-width: 768px) {{
-  .block-container {{ padding:.6rem .7rem 3rem; }}
-  .topbar h1 {{ font-size:1.15rem; }}
-  .kpi .vl {{ font-size:1.4rem; }}
-  .kpi-grid {{ grid-template-columns:1fr 1fr; gap:.6rem; }}
-  .kpi {{ padding:.8rem; }}
-  .kpi .ib {{ width:36px; height:36px; font-size:1.1rem; }}
+  .block-container {{ padding:3.4rem .7rem 3rem !important; }}
+  .topbar {{ padding:.65rem .85rem; margin-bottom:.8rem; }}
+  .topbar h1 {{ font-size:1.1rem; }}
+  .topbar .crumb {{ display:none; }}
+  .tb-right {{ width:100%; justify-content:space-between; }}
   .chip {{ display:none; }}
+  .tb-user .av {{ width:32px; height:32px; }}
+  .kpi-grid {{ grid-template-columns:1fr 1fr; gap:.6rem; margin-bottom:.8rem; }}
+  .kpi {{ padding:.75rem .8rem; }}
+  .kpi .lb {{ font-size:.72rem; }}
+  .kpi .vl {{ font-size:clamp(1rem, 4.6vw, 1.4rem); }}
+  .kpi .ib {{ width:34px; height:34px; font-size:1rem; }}
+  .panel-title {{ font-size:.95rem; }}
+  .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {{ width:100%; min-height:2.8rem; }}
+  input, textarea, [data-baseweb="select"] * {{ font-size:16px !important; }}
+  div[data-testid="stHorizontalBlock"] {{ flex-wrap:wrap; gap:.5rem; }}
+  div[data-testid="stColumn"], div[data-testid="column"] {{ min-width:100% !important; flex:1 1 100% !important; }}
+  .stTabs [role="tablist"] {{ overflow-x:auto; }}
+  div[data-testid="stRadio"] label p {{ font-size:.85rem; }}
+  .partcard .g {{ grid-template-columns:1fr 1fr; }}
+  .rtable th, .rtable td {{ padding:.45rem .4rem; font-size:.78rem; }}
 }}
-@media (max-width: 480px) {{ .kpi-grid {{ grid-template-columns:1fr; }} }}
+@media (max-width: 480px) {{
+  .kpi {{ flex-direction:column; align-items:flex-start; gap:.3rem; }}
+  .kpi .kr {{ flex-direction:row; align-items:center; gap:.4rem; }}
+  .kpi .ib {{ display:none; }}
+}}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
 components.html("""<script>
 (function(){const d=window.parent.document;
 if(!d.getElementById('inter-font')){const l=d.createElement('link');l.id='inter-font';l.rel='stylesheet';
-l.href='https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap';d.head.appendChild(l);}})();
+l.href='https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap';d.head.appendChild(l);}
+if(!d.getElementById('cs-light')){const m=d.createElement('meta');m.id='cs-light';m.name='color-scheme';m.content='light';d.head.appendChild(m);}
+d.documentElement.style.colorScheme='light';})();
 </script>""", height=0)
 
 
@@ -1470,85 +1492,136 @@ elif page == "master" and is_admin:
 # =========================================================
 elif page == "riwayat":
     topbar("Riwayat Transaksi", "🕘")
-    with st.container(border=True):
-        jenis = st.radio("Pilih Riwayat", ["MASUK", "KELUAR"], horizontal=True,
-                         format_func=lambda x: "📥 Barang MASUK" if x == "MASUK" else "📤 Barang KELUAR")
+    _stk = load_stock()
+    price = {}
+    if not _stk.empty and "NO.PART" in _stk.columns and "PRICELIST" in _stk.columns:
+        price = {_norm(a): float(b) for a, b in zip(_stk["NO.PART"], _stk["PRICELIST"])}
+
+    def load_hist(t):
         try:
-            h = fetch_history(jenis)
+            h = fetch_history(t)
         except Exception as e:
             swal("error", "Gagal memuat riwayat", str(e))
-            st.error(f"Error memuat riwayat: {e}")
+            st.error(f"Error memuat riwayat {t}: {e}")
             st.stop()
-
         if h.empty:
-            st.info(f"Belum ada data pada tab `{jenis}`.")
+            return h, {}
+        h = h.copy()
+        cols = {"d": _pick(h.columns, ("TGL", "TANGGAL", "DATE", "WAKTU")),
+                "q": _pick(h.columns, exact=("QTY", "JUMLAH")),
+                "p": _pick(h.columns, ("NO.PART", "NO PART", "NOPART"))}
+        h["_dt"] = parse_dt(h[cols["d"]]) if cols["d"] else pd.NaT
+        h["_qty"] = pd.to_numeric(h[cols["q"]], errors="coerce").fillna(0) if cols["q"] else 1
+        h["_price"] = h[cols["p"]].map(lambda x: price.get(_norm(x), 0.0)) if cols["p"] else 0.0
+        h["_nom"] = h["_qty"] * h["_price"]
+        return h, cols
+
+    hin, cin = load_hist("MASUK")
+    hout, cout = load_hist("KELUAR")
+    if hin.empty and hout.empty:
+        st.info("Belum ada data riwayat transaksi.")
+        st.stop()
+
+    has_date = bool(cin.get("d") or cout.get("d"))
+    periode, suffix, rng = "Semua periode.", "", None
+    with st.container(border=True):
+        jenis = st.radio("Tampilkan", ["MASUK", "KELUAR", "SEMUA"], horizontal=True,
+                         format_func=lambda x: {"MASUK": "📥 Barang MASUK", "KELUAR": "📤 Barang KELUAR", "SEMUA": "📚 Masuk & Keluar"}[x])
+        if has_date:
+            today = now_wib().date()
+            preset = st.radio("📅 Periode", ["Semua", "Hari ini", "7 hari terakhir", "Bulan ini", "Bulan lalu", "Pilih tanggal"],
+                              horizontal=True)
+            if preset == "Hari ini":
+                rng = (today, today)
+            elif preset == "7 hari terakhir":
+                rng = (today - timedelta(days=6), today)
+            elif preset == "Bulan ini":
+                rng = (today.replace(day=1), today)
+            elif preset == "Bulan lalu":
+                last = today.replace(day=1) - timedelta(days=1)
+                rng = (last.replace(day=1), last)
+            elif preset == "Pilih tanggal":
+                c1, c2 = st.columns(2)
+                a = c1.date_input("Dari tanggal", value=today.replace(day=1), format="DD/MM/YYYY", key="riw_a")
+                b = c2.date_input("Sampai tanggal", value=today, format="DD/MM/YYYY", key="riw_b")
+                rng = (a, b)
+            if rng:
+                if rng[0] > rng[1]:
+                    st.error("Tanggal awal tidak boleh lebih besar dari tanggal akhir.")
+                    st.stop()
+                periode = f"Periode {rng[0]:%d/%m/%Y} s/d {rng[1]:%d/%m/%Y}."
+                suffix = f"_{rng[0]:%d%m%Y}-{rng[1]:%d%m%Y}"
         else:
-            h = h.copy()
-            dcol = _pick(h.columns, ("TGL", "TANGGAL", "DATE", "WAKTU"))
-            qcol = _pick(h.columns, exact=("QTY", "JUMLAH"))
-            periode, suffix = "Semua periode", ""
+            st.caption("Kolom tanggal tidak ditemukan di sheet riwayat, jadi filter tanggal tidak tersedia.")
+        cari = st.text_input("🔍 Cari (plat nomor, asuransi, sparepart, no. part, dll)")
 
-            if dcol:
-                h["_dt"] = parse_dt(h[dcol])
-                today = now_wib().date()
-                preset = st.radio("📅 Periode", ["Semua", "Hari ini", "7 hari terakhir", "Bulan ini", "Bulan lalu", "Pilih tanggal"],
-                                  horizontal=True)
-                rng = None
-                if preset == "Hari ini":
-                    rng = (today, today)
-                elif preset == "7 hari terakhir":
-                    rng = (today - timedelta(days=6), today)
-                elif preset == "Bulan ini":
-                    rng = (today.replace(day=1), today)
-                elif preset == "Bulan lalu":
-                    last = today.replace(day=1) - timedelta(days=1)
-                    rng = (last.replace(day=1), last)
-                elif preset == "Pilih tanggal":
-                    c1, c2 = st.columns(2)
-                    a = c1.date_input("Dari tanggal", value=today.replace(day=1), format="DD/MM/YYYY", key="riw_a")
-                    b = c2.date_input("Sampai tanggal", value=today, format="DD/MM/YYYY", key="riw_b")
-                    rng = (a, b)
-                if rng:
-                    if rng[0] > rng[1]:
-                        st.error("Tanggal awal tidak boleh lebih besar dari tanggal akhir.")
-                        st.stop()
-                    h = h[h["_dt"].notna() & (h["_dt"] >= pd.Timestamp(rng[0]))
-                          & (h["_dt"] < pd.Timestamp(rng[1]) + pd.Timedelta(days=1))]
-                    periode = f"Periode {rng[0]:%d/%m/%Y} s/d {rng[1]:%d/%m/%Y}."
-                    suffix = f"_{rng[0]:%d%m%Y}-{rng[1]:%d%m%Y}"
-                h = h.sort_values("_dt", ascending=False, na_position="last")
-                has_time = ((h["_dt"].dt.hour.fillna(0) + h["_dt"].dt.minute.fillna(0)) > 0).any()
-                h[dcol] = h["_dt"].dt.strftime("%d/%m/%Y %H:%M" if has_time else "%d/%m/%Y").fillna("")
-                h = h.drop(columns="_dt")
-            else:
-                st.caption("Kolom tanggal tidak ditemukan di sheet riwayat, jadi filter tanggal tidak tersedia.")
+    def apply_filters(h):
+        if h.empty:
+            return h
+        if rng:
+            h = h[h["_dt"].notna() & (h["_dt"] >= pd.Timestamp(rng[0]))
+                  & (h["_dt"] < pd.Timestamp(rng[1]) + pd.Timedelta(days=1))]
+        if cari and not h.empty:
+            vis = h[[c for c in h.columns if not str(c).startswith("_")]].astype(str)
+            h = h[vis.apply(lambda c: c.str.contains(cari, case=False, na=False)).any(axis=1)]
+        return h
 
-            cari = st.text_input("🔍 Cari di riwayat (plat nomor, asuransi, sparepart, no. part, dll)")
-            if cari:
-                m = h.astype(str).apply(lambda c: c.str.contains(cari, case=False, na=False)).any(axis=1)
-                h = h[m]
+    fin, fout = apply_filters(hin), apply_filters(hout)
 
-            if qcol:
-                h[qcol] = pd.to_numeric(h[qcol], errors="coerce").fillna(0)
-            mcols = tuple(c for c in h.columns if str(c).upper() in MONEY_COLS)
-            for c in mcols:
-                h[c] = pd.to_numeric(h[c], errors="coerce").fillna(0)
+    def totals(h):
+        return (len(h), float(h["_qty"].sum()), float(h["_nom"].sum())) if not h.empty else (0, 0.0, 0.0)
 
-            cards = [(f"Jumlah Transaksi {jenis.title()}", num(len(h)), "🧾", C_PRIMARY)]
-            if qcol:
-                cards.append((f"Total Qty {jenis.title()}", num(h[qcol].sum()), "📦", C_SUCCESS))
-            if mcols:
-                cards.append((f"Total {mcols[0].title()}", rp(h[mcols[0]].sum()), "💰", C_INFO))
-            kpi_cards(cards)
+    n_in, q_in, nom_in = totals(fin)
+    n_out, q_out, nom_out = totals(fout)
+    kpi_cards([
+        ("Total Nominal MASUK", rp(nom_in), "📥", C_SUCCESS, f"{num(q_in)} pcs · {num(n_in)} trx"),
+        ("Total Nominal KELUAR", rp(nom_out), "📤", C_INFO, f"{num(q_out)} pcs · {num(n_out)} trx"),
+        ("Selisih (Masuk − Keluar)", rp(nom_in - nom_out), "⚖️", C_PRIMARY),
+    ])
+    st.caption("Nominal = QTY × PRICELIST di Master Sparepart (part yang belum ada di master dihitung Rp 0).")
 
-            st.caption(f"{len(h):,} transaksi · {periode}")
-            sdf(h, use_container_width=True, hide_index=True, height=480)
-            total = {}
-            if len(h):
-                total[h.columns[0]] = "TOTAL"
+    def build_view(h, t, cols, with_jenis):
+        if h.empty:
+            return h
+        d = h.copy()
+        if cols.get("d"):
+            has_time = ((d["_dt"].dt.hour.fillna(0) + d["_dt"].dt.minute.fillna(0)) > 0).any()
+            d[cols["d"]] = d["_dt"].dt.strftime("%d/%m/%Y %H:%M" if has_time else "%d/%m/%Y").fillna("")
+        if cols.get("q"):
+            d[cols["q"]] = d["_qty"]
+        d["PRICELIST"] = d["_price"]
+        d["NOMINAL"] = d["_nom"]
+        if with_jenis and "JENIS" not in d.columns:
+            d.insert(0, "JENIS", t)
+        return d
+
+    parts = []
+    if jenis in ("MASUK", "SEMUA"):
+        parts.append(build_view(fin, "MASUK", cin, jenis == "SEMUA"))
+    if jenis in ("KELUAR", "SEMUA"):
+        parts.append(build_view(fout, "KELUAR", cout, jenis == "SEMUA"))
+    parts = [p for p in parts if not p.empty]
+
+    with st.container(border=True):
+        if not parts:
+            st.info("Tidak ada transaksi pada periode / pencarian ini.")
+        else:
+            view = pd.concat(parts, ignore_index=True)
+            if "_dt" in view.columns:
+                view = view.sort_values("_dt", ascending=False, na_position="last")
+            view = view.drop(columns=[c for c in view.columns if str(c).startswith("_")])
+            qcol = cin.get("q") or cout.get("q")
+            st.caption(f"{len(view):,} transaksi · {periode}")
+            sdf(view, use_container_width=True, hide_index=True, height=480)
+
+            total = None
+            if jenis != "SEMUA":
+                total = {view.columns[0]: "TOTAL", "NOMINAL": float(view["NOMINAL"].sum())}
                 if qcol:
-                    total[qcol] = h[qcol].sum()
-                if mcols:
-                    total[mcols[0]] = h[mcols[0]].sum()
-            export_buttons(f"Riwayat_{jenis}{suffix}", h, f"Laporan Riwayat Barang {jenis}", money_cols=mcols,
-                           int_cols=(qcol,) if qcol else (), total_row=total or None, key="riw", subtitle=periode)
+                    total[qcol] = float(view[qcol].sum())
+            sub = (f"{periode} Total Nominal MASUK: {rp(nom_in)} ({num(q_in)} pcs) | "
+                   f"KELUAR: {rp(nom_out)} ({num(q_out)} pcs).")
+            judul = {"MASUK": "Barang MASUK", "KELUAR": "Barang KELUAR", "SEMUA": "Barang Masuk & Keluar"}[jenis]
+            export_buttons(f"Riwayat_{jenis}{suffix}", view, f"Laporan Riwayat {judul}",
+                           money_cols=("PRICELIST", "NOMINAL"), int_cols=(qcol,) if qcol else (),
+                           total_row=total, key="riw", subtitle=sub)
