@@ -124,7 +124,8 @@ html, body, .stApp, .stApp p, .stApp label, .stApp h1, .stApp h2, .stApp h3, .st
 .stApp {{ background:#F0F4FB; color:{INK}; }}
 :root, html, body {{ color-scheme: light !important; }}
 #MainMenu, footer {{ visibility:hidden; }}
-[data-testid="stToolbar"], [data-testid="stMainMenu"], [data-testid="stDecoration"] {{ display:none !important; }}
+[data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stDecoration"],
+[data-testid="stAppDeployButton"], .stDeployButton {{ display:none !important; }}
 header[data-testid="stHeader"] {{ background:transparent; }}
 .block-container {{ padding:1rem 1.5rem 3rem 1.5rem; max-width:1500px; }}
 .logo-img {{ width:46px; height:46px; border-radius:50%; }}
@@ -204,7 +205,22 @@ div[data-baseweb="input"], div[data-baseweb="base-input"] {{ border-radius:.5rem
 {{ background:{C_DARK} !important; border-color:{C_DARK} !important; }}
 
 @media (max-width: 768px) {{
-  .block-container {{ padding:3.4rem .7rem 3rem !important; }}
+  /* tombol buka sidebar -> ikon hamburger */
+  [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] {{
+    display:flex !important; visibility:visible !important; opacity:1 !important;
+    position:fixed !important; top:.6rem; left:.6rem; z-index:1000002;
+    width:44px; height:44px; align-items:center; justify-content:center;
+    background:{C_PRIMARY}; border-radius:.7rem; box-shadow:0 2px 10px rgba(30,64,175,.35);
+  }}
+  [data-testid="stExpandSidebarButton"]::after, [data-testid="stSidebarCollapsedControl"]::after {{
+    content:"\\2630"; font-size:1.5rem; line-height:1; color:#fff; pointer-events:none;
+  }}
+  [data-testid="stExpandSidebarButton"] > *, [data-testid="stSidebarCollapsedControl"] > * {{
+    position:absolute !important; inset:0; width:100% !important; height:100% !important;
+    opacity:0 !important; cursor:pointer;
+  }}
+  .topbar {{ margin-left:0; }}
+  .block-container {{ padding:3.8rem .7rem 3rem !important; }}
   .topbar {{ padding:.65rem .85rem; margin-bottom:.8rem; }}
   .topbar h1 {{ font-size:1.1rem; }}
   .topbar .crumb {{ display:none; }}
