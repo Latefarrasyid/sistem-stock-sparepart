@@ -1,7 +1,10 @@
+import hashlib
+import hmac
 import io
 import json
 import os
 import re
+import time
 from datetime import date, datetime, timedelta
 
 import pandas as pd
@@ -9,6 +12,7 @@ import html as _html
 import plotly.express as px
 import plotly.graph_objects as go
 import requests
+from concurrent.futures import ThreadPoolExecutor
 import streamlit as st
 import streamlit.components.v1 as components
 from reportlab.lib import colors
@@ -305,6 +309,82 @@ if "logged_in" not in st.session_state:
     st.session_state.username = ""
 
 
+# ---------- login tersimpan di cookie browser (tidak login ulang saat refresh) ----------
+COOKIE_NAME = "stok_auth"
+SESSION_DAYS = 14
+
+
+def _auth_secret() -> bytes:
+    key = get_secret("AUTH_SECRET") or (ADMIN_PASS + "|" + VIEWER_PASS + "|" + API_KEY + "|" + GAS_URL)
+    return hashlib.sha256(key.encode()).digest()
+
+
+def make_token(user: str, role: str) -> str:
+    payload = f"{user}|{role}|{int(time.time()) + SESSION_DAYS * 86400}"
+    sig = hmac.new(_auth_secret(), payload.encode(), hashlib.sha256).hexdigest()[:40]
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=") + "." + sig
+
+
+def read_token(token: str):
+    """Return (user, role) jika token sah & belum kedaluwarsa, selain itu None."""
+    try:
+        b64, sig = token.split(".", 1)
+        payload = base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4)).decode()
+        good = hmac.new(_auth_secret(), payload.encode(), hashlib.sha256).hexdigest()[:40]
+        if not hmac.compare_digest(sig, good):
+            return None
+        user, role, exp = payload.split("|")
+        if int(exp) < time.time():
+            return None
+        if (role == "admin" and user == ADMIN_USER) or (role == "user" and user == VIEWER_USER):
+            return user, role
+    except Exception:
+        pass
+    return None
+
+
+def set_cookie_js(value: str, days: int):
+    secs = days * 86400
+    components.html(
+        f"""<script>
+(function() {{
+  const p = window.parent;
+  p.document.cookie = "{COOKIE_NAME}={value}; path=/; max-age={secs}; SameSite=Lax" +
+    (p.location.protocol === "https:" ? "; Secure" : "");
+}})();
+</script>""",
+        height=0,
+    )
+
+
+def do_login(user: str, role: str):
+    st.session_state.update(logged_in=True, role=role, username=user, _logged_out=False,
+                            _set_cookie=make_token(user, role))
+
+
+def do_logout():
+    st.session_state.update(logged_in=False, role=None, username="", _logged_out=True, _clear_cookie=True)
+
+
+def apply_cookie_actions():
+    tok = st.session_state.pop("_set_cookie", None)
+    if tok:
+        set_cookie_js(tok, SESSION_DAYS)
+    if st.session_state.pop("_clear_cookie", False):
+        set_cookie_js("", 0)
+
+
+# auto-login dari cookie saat halaman dimuat ulang
+if not st.session_state.logged_in and not st.session_state.get("_logged_out"):
+    try:
+        _tok = st.context.cookies.get(COOKIE_NAME)
+    except Exception:
+        _tok = None
+    _info = read_token(_tok) if _tok else None
+    if _info:
+        st.session_state.update(logged_in=True, role=_info[1], username=_info[0])
+
+
 def login_page():
     art = f'<img src="data:image/jpeg;base64,{LOGIN_B64}" class="login-art">' if LOGIN_B64 else ""
     md(f"""
@@ -340,11 +420,11 @@ def login_page():
                     ok = st.form_submit_button("Masuk", use_container_width=True, type="primary")
                 if ok:
                     if username == ADMIN_USER and password == ADMIN_PASS:
-                        st.session_state.update(logged_in=True, role="admin", username=username)
+                        do_login(username, "admin")
                         flash("success", "Login berhasil", f"Selamat datang, {username}!")
                         st.rerun()
                     elif username == VIEWER_USER and password == VIEWER_PASS:
-                        st.session_state.update(logged_in=True, role="user", username=username)
+                        do_login(username, "user")
                         flash("success", "Login berhasil", f"Selamat datang, {username}!")
                         st.rerun()
                     else:
@@ -356,6 +436,8 @@ if not is_valid_gas_url(GAS_URL):
     st.info("Tambahkan `GAS_URL` pada menu **Settings > Secrets** di Streamlit Cloud.")
     st.stop()
 
+apply_cookie_actions()
+
 if not st.session_state.logged_in:
     login_page()
     st.stop()
@@ -364,40 +446,73 @@ if not st.session_state.logged_in:
 # =========================================================
 # KOMUNIKASI KE GOOGLE APPS SCRIPT
 # =========================================================
-@st.cache_data(ttl=5)
-def fetch_stock() -> pd.DataFrame:
-    params = {"action": "getStock"}
+CACHE_TTL = 120  # detik. Cache otomatis dihapus setiap ada perubahan data (simpan/edit/hapus/import)
+
+
+@st.cache_resource
+def get_session() -> requests.Session:
+    """Koneksi dipakai ulang (keep-alive) agar tiap panggilan tidak mengulang handshake HTTPS."""
+    sess = requests.Session()
+    sess.headers.update({"User-Agent": "stok-sparepart-app"})
+    return sess
+
+
+def _gas_get(params: dict, sess: requests.Session):
+    p = dict(params)
     if API_KEY:
-        params["api_key"] = API_KEY
-    resp = requests.get(GAS_URL, params=params, timeout=30)
+        p["api_key"] = API_KEY
+    resp = sess.get(GAS_URL, params=p, timeout=30)
     resp.raise_for_status()
     data = resp.json()
     if isinstance(data, dict) and data.get("status") == "error":
-        raise RuntimeError(data.get("message", "Gagal mengambil data stok"))
-    df = pd.DataFrame(data)
+        raise RuntimeError(data.get("message", "Gagal mengambil data"))
+    return data
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner="Memuat data dari Google Sheets...")
+def fetch_bundle() -> dict:
+    """Ambil stok + riwayat MASUK + riwayat KELUAR SEKALIGUS (paralel), lalu simpan di cache."""
+    sess = get_session()
+    jobs = {
+        "stock": {"action": "getStock"},
+        "MASUK": {"action": "getHistory", "type": "MASUK"},
+        "KELUAR": {"action": "getHistory", "type": "KELUAR"},
+    }
+    out = {"ts": now_wib()}
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        futs = {k: ex.submit(_gas_get, v, sess) for k, v in jobs.items()}
+        for k, f in futs.items():
+            try:
+                out[k] = {"ok": f.result()}
+            except Exception as e:
+                out[k] = {"err": str(e)}
+    return out
+
+
+def _bundle_item(name: str):
+    r = fetch_bundle()[name]
+    if "err" in r:
+        fetch_bundle.clear()  # jangan simpan hasil gagal, coba lagi pada akses berikutnya
+        raise RuntimeError(r["err"])
+    return r["ok"]
+
+
+def fetch_stock() -> pd.DataFrame:
+    df = pd.DataFrame(_bundle_item("stock"))
     for col in NUM_COLS:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
     return df
 
 
-@st.cache_data(ttl=5)
 def fetch_history(tx_type: str) -> pd.DataFrame:
-    params = {"action": "getHistory", "type": tx_type}
-    if API_KEY:
-        params["api_key"] = API_KEY
-    resp = requests.get(GAS_URL, params=params, timeout=30)
-    resp.raise_for_status()
-    data = resp.json()
-    if isinstance(data, dict) and data.get("status") == "error":
-        raise RuntimeError(data.get("message", "Gagal mengambil riwayat"))
-    return pd.DataFrame(data)
+    return pd.DataFrame(_bundle_item(tx_type))
 
 
 def post_payload(payload: dict) -> dict:
     if API_KEY:
         payload["api_key"] = API_KEY
-    resp = requests.post(GAS_URL, json=payload, timeout=30)
+    resp = get_session().post(GAS_URL, json=payload, timeout=30)
     resp.raise_for_status()
     result = resp.json()
     if isinstance(result, dict) and result.get("status") == "error":
@@ -881,13 +996,17 @@ with st.sidebar:
     )
     st.markdown('<div class="sb-label">Menu Utama</div>', unsafe_allow_html=True)
     menu_label = st.radio("Navigasi", list(pages.keys()), key="menu", label_visibility="collapsed")
+    try:
+        st.caption(f"🕒 Data per {fetch_bundle()['ts']:%H:%M:%S} WIB")
+    except Exception:
+        pass
     st.markdown('<div class="sb-label">Aksi</div>', unsafe_allow_html=True)
     if st.button("🔄 Refresh Data"):
         st.cache_data.clear()
         flash("success", "Data diperbarui", "Data terbaru berhasil dimuat dari Google Sheets.")
         st.rerun()
     if st.button("🚪 Logout"):
-        st.session_state.update(logged_in=False, role=None, username="")
+        do_logout()
         st.rerun()
 
 page = pages[menu_label]
